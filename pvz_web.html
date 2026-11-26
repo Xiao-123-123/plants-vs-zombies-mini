@@ -1,0 +1,1103 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>植物大战僵尸 · 3D 网页迷你版</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(circle at top, #eaf8d2, #9fc46f);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+  }
+  #wrap { position: relative; width: 960px; }
+  canvas {
+    display: block;
+    width: 960px;
+    height: 560px;
+    border: 6px solid #2f6b23;
+    border-radius: 14px;
+    box-shadow: 0 14px 34px rgba(0,0,0,.28);
+    cursor: crosshair;
+    background: #7bc95a;
+  }
+  .overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(18, 42, 18, .86);
+    border-radius: 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    text-align: center;
+    padding: 20px 30px;
+  }
+  .overlay.hidden { display: none; }
+  h1 {
+    font-size: 38px;
+    margin: 0 0 12px;
+    color: #ffe36e;
+    text-shadow: 0 3px 0 #7a4b00;
+    letter-spacing: 2px;
+  }
+  p { line-height: 1.55; margin: 3px 0; font-size: 14px; }
+  button {
+    margin-top: 16px;
+    padding: 12px 36px;
+    font-size: 18px;
+    font-weight: bold;
+    border: none;
+    border-radius: 30px;
+    background: #ffd447;
+    color: #5a3a00;
+    cursor: pointer;
+    box-shadow: 0 5px 0 #c99b00;
+  }
+  button:hover { filter: brightness(1.08); }
+  button:active { transform: translateY(3px); box-shadow: 0 2px 0 #c99b00; }
+  .tip { font-size: 13px; opacity: .85; margin-top: 10px; }
+</style>
+</head>
+<body>
+
+<div id="wrap">
+  <canvas id="game" width="960" height="560"></canvas>
+
+  <!-- 开始界面 -->
+  <div id="start" class="overlay">
+    <h1>植物大战僵尸 · 3D 迷你版</h1>
+    <p>透视 3D 草地 + 立体角色：植物和僵尸都有球体光影、圆柱肢体和地面投影，越远的行越小。</p>
+    <p>1 向日葵(50)　2 豌豆射手(100)　3 坚果墙(50)　4 寒冰豌豆(175)　5 土豆地雷(25)</p>
+    <p>种下 3 株向日葵且拥有 25 阳光后，第一只僵尸才会出现。</p>
+    <p>向日葵种下后 3~12.5 秒首次产阳光，之后约每 24 秒产 25 阳光。</p>
+    <p>土豆地雷埋下 12 秒后才钻出地面，僵尸踩到即爆炸，足以炸死一只路障僵尸。</p>
+    <p>普通僵尸 120 血；路障僵尸 180 血，击退 8 只普通僵尸后才出现。</p>
+    <p>僵尸出现间隔更长；击退 10 只前每条路最多 1 只、场上总数最多 2 只，之后解锁同行多只且总数不再受限；击退 100 只获胜。</p>
+    <button id="btnStart">开始游戏</button>
+    <div class="tip">快捷键 1~5 切换植物，P 暂停 / 继续</div>
+  </div>
+
+  <!-- 结束界面 -->
+  <div id="end" class="overlay hidden">
+    <h1 id="endTitle">游戏结束</h1>
+    <p id="endText"></p>
+    <button id="btnRestart">再玩一次</button>
+  </div>
+</div>
+
+<script>
+// ====================== 基础设置 ======================
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+const ROWS = 5;             // 行数（0 为最靠近玩家的一行）
+const COLS = 9;             // 列数
+const W = canvas.width;     // 960
+const H = canvas.height;    // 560
+const TOP = 60;             // 顶部信息栏高度
+
+// 透视草地：近端宽、远端窄，形成 3D 纵深感
+const NEAR_LEFT = 80, NEAR_RIGHT = 880, NEAR_Y = 520;
+const FAR_LEFT = 240, FAR_RIGHT = 720, FAR_Y = 150;
+const HOUSE_NEAR_LEFT = 10, HOUSE_FAR_LEFT = 170;
+
+// 游戏规则数值
+const WIN_KILLS = 100;
+const SKY_SUN_INTERVAL = 15;
+const SUNFLOWERS_TO_START = 3;  // 种下 3 株向日葵且拥有 25 阳光后，僵尸才开始出现
+const POTATO_ARM_TIME = 12;     // 土豆地雷从埋下到钻出地面所需时间（秒）
+const POTATO_MINE_DAMAGE = 200; // 爆炸伤害：足以一击杀死路障僵尸（180 血）
+const CONE_TRIGGER = 8;
+const MULTI_ZOMBIE_UNLOCK = 10;
+const MAX_ALIVE_ZOMBIES = 2;  // 场上同时最多存活的僵尸数
+const NORMAL_HP = 120;
+const CONE_HP = Math.round(NORMAL_HP * 1.5);
+const BULLET_DAMAGE = 20;
+const SHOOT_INTERVAL = 1.25 / 0.75;
+const ICE_SLOW_DURATION = 2.5;   // 寒冰减速持续 2.5 秒
+const ICE_SLOW_FACTOR = 0.5;     // 减速期间速度减半
+const BULLET_SPEED = 5.5;        // 子弹速度：格/秒
+
+// 卡片区域
+const cards = {
+  sun:    { x: 96,  y: 8, w: 144, h: 44, label: '向日葵',   cost: 50,  desc: '产阳光' },
+  pea:    { x: 246, y: 8, w: 144, h: 44, label: '豌豆射手', cost: 100, desc: '打僵尸' },
+  nut:    { x: 396, y: 8, w: 144, h: 44, label: '坚果墙',   cost: 50,  desc: '抗啃咬' },
+  ice:    { x: 546, y: 8, w: 144, h: 44, label: '寒冰豌豆', cost: 175, desc: '减速僵尸' },
+  potato: { x: 696, y: 8, w: 144, h: 44, label: '土豆地雷', cost: 25,  desc: '12秒出土·秒杀' }
+};
+const pauseBtn = { x: 856, y: 8, w: 88, h: 44 };
+
+// ====================== 透视投影 ======================
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+// t=0 最近，t=1 最远
+function rowBounds(t) {
+  return {
+    left: lerp(NEAR_LEFT, FAR_LEFT, t),
+    right: lerp(NEAR_RIGHT, FAR_RIGHT, t),
+    y: lerp(NEAR_Y, FAR_Y, t),
+    scale: lerp(1.05, 0.55, t)
+  };
+}
+
+// 世界坐标 (行 row, 列坐标 gx，单位：格) -> 屏幕坐标
+function worldToScreen(row, gx) {
+  const t = (row + 0.5) / ROWS;
+  const b = rowBounds(t);
+  return {
+    x: lerp(b.left, b.right, gx / COLS),
+    y: b.y,
+    scale: b.scale
+  };
+}
+
+// 屏幕坐标 -> 草地格子（点击/悬停用）
+function screenToCell(sx, sy) {
+  const t = (NEAR_Y - sy) / (NEAR_Y - FAR_Y);
+  if (t < 0 || t > 1) return null;
+  const row = Math.min(ROWS - 1, Math.floor(t * ROWS));
+  const b = rowBounds(t);
+  const gx = (sx - b.left) / (b.right - b.left) * COLS;
+  if (gx < 0 || gx >= COLS) return null;
+  return { row: row, col: Math.min(COLS - 1, Math.floor(gx)) };
+}
+
+// 某个格子的四个角（用于画透视四边形）
+function cellQuad(r, c) {
+  const t0 = r / ROWS, t1 = (r + 1) / ROWS;
+  const n = rowBounds(t0), f = rowBounds(t1);
+  return {
+    nearLeft:  { x: lerp(n.left, n.right, c / COLS),     y: n.y },
+    nearRight: { x: lerp(n.left, n.right, (c+1) / COLS), y: n.y },
+    farLeft:   { x: lerp(f.left, f.right, c / COLS),     y: f.y },
+    farRight:  { x: lerp(f.left, f.right, (c+1) / COLS), y: f.y }
+  };
+}
+
+function fillQuad(q, color, stroke) {
+  ctx.beginPath();
+  ctx.moveTo(q.farLeft.x, q.farLeft.y);
+  ctx.lineTo(q.farRight.x, q.farRight.y);
+  ctx.lineTo(q.nearRight.x, q.nearRight.y);
+  ctx.lineTo(q.nearLeft.x, q.nearLeft.y);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+}
+
+// ====================== 游戏状态 ======================
+let state = 'start';        // start / playing / paused / over
+let sun = 50;
+let kills = 0;
+let normalKills = 0;
+let elapsed = 0;
+let selected = 'sun';       // sun / pea / nut / ice / potato
+let sunflowerPlanted = 0;   // 已种下的向日葵数量（累计）
+let zombieStarted = false;  // 第一只僵尸是否已经解锁出现
+let plants = [];
+let bullets = [];
+let zombies = [];
+let suns = [];
+let floaters = [];
+let booms = [];             // 土豆地雷爆炸特效
+let waveTimer = 0;
+let skySunTimer = 0;
+let lastTime = performance.now();
+let mouse = { x: -1, y: -1 };
+
+function reset() {
+  sun = 50;
+  kills = 0;
+  normalKills = 0;
+  elapsed = 0;
+  selected = 'sun';
+  sunflowerPlanted = 0;
+  zombieStarted = false;
+  plants = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
+  bullets = [];
+  zombies = [];
+  suns = [];
+  floaters = [];
+  booms = [];
+  waveTimer = 0;
+  skySunTimer = 5;
+}
+
+// ====================== 生成逻辑 ======================
+function spawnZombie() {
+  // 全局上限：击退 10 只前场上最多 2 只；解锁后总数不再受限
+  if (kills < MULTI_ZOMBIE_UNLOCK && zombies.length >= MAX_ALIVE_ZOMBIES) return false;
+
+  let row;
+  if (kills < MULTI_ZOMBIE_UNLOCK) {
+    // 前期每条路同时最多 1 只，只挑空行
+    const occupied = new Set(zombies.map(z => z.row));
+    const freeRows = [];
+    for (let r = 0; r < ROWS; r++) if (!occupied.has(r)) freeRows.push(r);
+    if (freeRows.length === 0) return false;
+    row = freeRows[Math.floor(Math.random() * freeRows.length)];
+  } else {
+    // 解锁后同一行可以有多只
+    row = Math.floor(Math.random() * ROWS);
+  }
+
+  const isCone = normalKills >= CONE_TRIGGER && Math.random() < 0.4;
+  const hp = isCone ? CONE_HP : NORMAL_HP;
+  zombies.push({
+    row: row,
+    gx: COLS + 0.4,                       // 从右侧场外进入（单位：格）
+    type: isCone ? 'cone' : 'normal',
+    hp: hp,
+    maxHp: hp,
+    speed: 0.20 + Math.random() * 0.08,   // 格/秒，走完 9 格约 30~45 秒
+    attackTimer: 0,
+    slowTimer: 0                          // 寒冰减速剩余时间
+  });
+  return true;
+}
+
+function spawnSun(x, targetY) {
+  suns.push({ x: x, y: FAR_Y - 20, targetY: targetY, value: 25, life: 9, alpha: 1 });
+}
+
+function addFloater(text, x, y, color) {
+  floaters.push({ text: text, x: x, y: y, life: 1.1, color: color || '#fff27a' });
+}
+
+function plantAt(r, c) {
+  const pos = worldToScreen(r, c + 0.5);
+  if (plants[r][c]) {
+    addFloater('这里已有植物', pos.x, pos.y - 20 * pos.scale, '#ffb3b3');
+    return;
+  }
+  const cost = cards[selected].cost;
+  if (sun < cost) {
+    addFloater('阳光不足', pos.x, pos.y - 20 * pos.scale, '#ffb3b3');
+    return;
+  }
+  sun -= cost;
+  const maxHp = selected === 'nut' ? 400 : (selected === 'sun' ? 60 : 100);
+  const plant = { type: selected, hp: maxHp, maxHp: maxHp, timer: 0 };
+  // 向日葵：首次产出随机 3~12.5 秒，之后每轮随机 23.5~25 秒（平均约 24 秒）
+  if (selected === 'sun') {
+    plant.sunInterval = 3 + Math.random() * 9.5;
+    sunflowerPlanted++;   // 累计种下的向日葵数量，用于解锁僵尸
+  }
+  // 土豆地雷：埋下后计时 12 秒，期间不会爆炸也不会被啃；之后钻出地面 armed=true
+  if (selected === 'potato') {
+    plant.armed = false;
+    plant.armTimer = 0;
+  }
+  plants[r][c] = plant;
+  addFloater('- ' + cost, pos.x, pos.y - 30 * pos.scale, '#ffe36e');
+}
+
+// ====================== 输入处理 ======================
+function canvasPos(e) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: (e.clientX - rect.left) * canvas.width / rect.width,
+    y: (e.clientY - rect.top) * canvas.height / rect.height
+  };
+}
+
+function inRect(p, r) {
+  return p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+}
+
+canvas.addEventListener('mousemove', e => { mouse = canvasPos(e); });
+canvas.addEventListener('mouseleave', () => { mouse = { x: -1, y: -1 }; });
+
+canvas.addEventListener('click', e => {
+  if (state === 'paused') { state = 'playing'; return; }
+  if (state !== 'playing') return;
+  const p = canvasPos(e);
+
+  // 优先收集阳光
+  for (let i = suns.length - 1; i >= 0; i--) {
+    const s = suns[i];
+    if (Math.hypot(p.x - s.x, p.y - s.y) < 26) {
+      sun += s.value;
+      addFloater('+' + s.value, s.x, s.y, '#fff27a');
+      suns.splice(i, 1);
+      return;
+    }
+  }
+
+  // 卡片 / 暂停
+  if (inRect(p, cards.sun)) { selected = 'sun'; return; }
+  if (inRect(p, cards.pea)) { selected = 'pea'; return; }
+  if (inRect(p, cards.nut)) { selected = 'nut'; return; }
+  if (inRect(p, cards.ice)) { selected = 'ice'; return; }
+  if (inRect(p, cards.potato)) { selected = 'potato'; return; }
+  if (inRect(p, pauseBtn)) { state = 'paused'; return; }
+
+  // 透视草地点击 -> 格子
+  const cell = screenToCell(p.x, p.y);
+  if (cell) plantAt(cell.row, cell.col);
+});
+
+window.addEventListener('keydown', e => {
+  if (e.key === '1') selected = 'sun';
+  if (e.key === '2') selected = 'pea';
+  if (e.key === '3') selected = 'nut';
+  if (e.key === '4') selected = 'ice';
+  if (e.key === '5') selected = 'potato';
+  if (e.key.toLowerCase() === 'p') {
+    if (state === 'playing') state = 'paused';
+    else if (state === 'paused') state = 'playing';
+  }
+});
+
+// ====================== 每帧更新 ======================
+function update(dt) {
+  elapsed += dt;
+
+  // 天降阳光：落点落在随机格子上
+  skySunTimer += dt;
+  if (skySunTimer >= SKY_SUN_INTERVAL) {
+    skySunTimer -= SKY_SUN_INTERVAL;
+    const r = Math.floor(Math.random() * ROWS);
+    const gx = Math.random() * COLS;
+    const pos = worldToScreen(r, gx);
+    spawnSun(pos.x, pos.y);
+  }
+
+  for (let i = suns.length - 1; i >= 0; i--) {
+    const s = suns[i];
+    if (s.y < s.targetY) s.y = Math.min(s.targetY, s.y + 95 * dt);
+    else {
+      s.life -= dt;
+      if (s.life < 2) s.alpha = Math.max(0, s.life / 2);
+      if (s.life <= 0) suns.splice(i, 1);
+    }
+  }
+
+  for (let i = floaters.length - 1; i >= 0; i--) {
+    floaters[i].life -= dt;
+    floaters[i].y -= 30 * dt;
+    if (floaters[i].life <= 0) floaters.splice(i, 1);
+  }
+
+  // 爆炸特效
+  for (let i = booms.length - 1; i >= 0; i--) {
+    booms[i].life -= dt;
+    if (booms[i].life <= 0) booms.splice(i, 1);
+  }
+
+  // 植物行为
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const plant = plants[r][c];
+      if (!plant) continue;
+      const pos = worldToScreen(r, c + 0.5);
+
+      if (plant.type === 'sun') {
+        plant.timer += dt;
+        if (plant.timer >= plant.sunInterval) {
+          plant.timer -= plant.sunInterval;
+          // 产出后重置下一轮间隔：23.5~25 秒
+          plant.sunInterval = 23.5 + Math.random() * 1.5;
+          spawnSun(pos.x, pos.y);
+        }
+      } else if (plant.type === 'pea' || plant.type === 'ice') {
+        const hasTarget = zombies.some(z => z.hp > 0 && z.row === r && z.gx > c);
+        if (hasTarget) {
+          plant.timer += dt;
+          if (plant.timer >= SHOOT_INTERVAL) {
+            plant.timer -= SHOOT_INTERVAL;
+            bullets.push({
+              row: r,
+              gx: c + 0.35,
+              type: plant.type === 'ice' ? 'ice' : 'pea'
+            });
+          }
+        } else {
+          plant.timer = Math.min(plant.timer, SHOOT_INTERVAL);
+        }
+      } else if (plant.type === 'potato') {
+        if (!plant.armed) {
+          // 埋在土里：累计 12 秒后钻出地面
+          plant.armTimer += dt;
+          if (plant.armTimer >= POTATO_ARM_TIME) {
+            plant.armed = true;
+            addFloater('地雷就绪！', pos.x, pos.y - 30 * pos.scale, '#ffd54f');
+          }
+        } else {
+          // 已钻出：同格僵尸踩到就爆炸，伤害足以秒杀一只路障僵尸
+          const victim = zombies.find(z => z.hp > 0 && z.row === r &&
+                                          z.gx >= c - 0.1 && z.gx <= c + 0.9);
+          if (victim) {
+            victim.hp -= POTATO_MINE_DAMAGE;
+            plants[r][c] = null;
+            booms.push({ x: pos.x, y: pos.y - 8 * pos.scale, life: 0.5, scale: pos.scale });
+            addFloater('轰！', pos.x, pos.y - 40 * pos.scale, '#ff9800');
+          }
+        }
+      }
+    }
+  }
+
+  // 子弹：单位改为“格”
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    const prev = b.gx;
+    b.gx += BULLET_SPEED * dt;
+
+    let hit = false;
+    for (const z of zombies) {
+      if (z.hp <= 0 || z.row !== b.row) continue;
+      if (prev <= z.gx + 0.15 && b.gx >= z.gx - 0.2) {
+        z.hp -= BULLET_DAMAGE;
+        if (b.type === 'ice') z.slowTimer = ICE_SLOW_DURATION;
+        hit = true;
+        break;
+      }
+    }
+    if (hit || b.gx > COLS + 1) bullets.splice(i, 1);
+  }
+
+  // 死亡僵尸计数
+  for (let i = zombies.length - 1; i >= 0; i--) {
+    if (zombies[i].hp <= 0) {
+      const dead = zombies[i];
+      kills++;
+      if (dead.type === 'normal') normalKills++;
+      const pos = worldToScreen(dead.row, dead.gx);
+      addFloater(dead.type === 'cone' ? '击退路障 +1' : '击退 +1',
+                 pos.x, pos.y - 25 * pos.scale,
+                 dead.type === 'cone' ? '#ffb74d' : '#b6ff8a');
+      zombies.splice(i, 1);
+    }
+  }
+
+  // 生成僵尸：先满足解锁门槛——种下 3 株向日葵且当前拥有至少 25 阳光
+  if (!zombieStarted && sunflowerPlanted >= SUNFLOWERS_TO_START && sun >= 25) {
+    zombieStarted = true;
+    waveTimer = 0;   // 解锁后立刻按正常间隔开始刷第一只
+  }
+  if (zombieStarted) {
+    waveTimer += dt;
+    // 生成间隔拉长：起步 5.5 秒，随击退数缓慢缩短，最低 3 秒（整体出现频率降低）
+    const interval = Math.max(3, 5.5 - kills * 0.025);
+    if (waveTimer >= interval) {
+      waveTimer -= interval;
+      spawnZombie();
+    }
+  }
+
+  // 僵尸移动 / 啃植物 / 减速
+  for (const z of zombies) {
+    if (z.slowTimer > 0) z.slowTimer -= dt;
+    const factor = z.slowTimer > 0 ? ICE_SLOW_FACTOR : 1;
+    const c = Math.floor(z.gx);
+    let target = null;
+    if (c >= 0 && c < COLS) {
+      const candidate = plants[z.row][c];
+      // 土豆地雷埋在地下啃不到；出土后走爆炸逻辑，也不算普通啃食目标
+      if (candidate && candidate.type !== 'potato') target = candidate;
+    }
+
+    if (target && z.gx <= c + 0.75) {
+      z.attackTimer -= dt;
+      if (z.attackTimer <= 0) {
+        z.attackTimer = 0.55;
+        target.hp -= 12;
+        if (target.hp <= 0) plants[z.row][c] = null;
+      }
+    } else {
+      z.gx -= z.speed * factor * dt;
+    }
+  }
+
+  // 胜负
+  if (zombies.some(z => z.gx < 0)) {
+    endGame(false);
+  } else if (kills >= WIN_KILLS && zombies.length === 0) {
+    endGame(true);
+  }
+}
+
+function endGame(win) {
+  state = 'over';
+  document.getElementById('end').classList.remove('hidden');
+  document.getElementById('endTitle').textContent = win ? '胜利！守住了房子' : '游戏失败';
+  document.getElementById('endTitle').style.color = win ? '#ffe36e' : '#ff9a9a';
+  document.getElementById('endText').textContent =
+    '击退僵尸：' + kills + ' 只    存活时间：' + Math.floor(elapsed) + ' 秒';
+}
+
+// ====================== 绘制 ======================
+// ---- 3D 立体绘制辅助：用渐变、高光和投影模拟立体感 ----
+// 把十六进制颜色的亮度乘以 f，用于生成暗面颜色
+function shade(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.max(0, Math.min(255, Math.round((n >> 16) * f)));
+  const g = Math.max(0, Math.min(255, Math.round(((n >> 8) & 255) * f)));
+  const b = Math.max(0, Math.min(255, Math.round((n & 255) * f)));
+  return 'rgb(' + r + ',' + g + ',' + b + ')';
+}
+
+// 带光照的球体：径向渐变做出明暗面，再叠一个高光点
+function ball3D(x, y, rx, ry, light, dark, gloss) {
+  const g = ctx.createRadialGradient(
+    x - rx * 0.38, y - ry * 0.45, Math.min(rx, ry) * 0.05,
+    x + rx * 0.08, y + ry * 0.12, Math.max(rx, ry) * 1.25
+  );
+  g.addColorStop(0, light);
+  g.addColorStop(0.55, dark);
+  g.addColorStop(1, shade(dark, 0.5));
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+  if (gloss) {
+    ctx.fillStyle = 'rgba(255,255,255,' + gloss + ')';
+    ctx.beginPath();
+    ctx.ellipse(x - rx * 0.34, y - ry * 0.42, rx * 0.24, ry * 0.13, -0.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// 立体圆柱：沿轴向画柱面明暗渐变，两端加椭圆端面
+function tube3D(x1, y1, x2, y2, radius, light, dark) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.01) return;
+  ctx.save();
+  ctx.translate(x1, y1);
+  ctx.rotate(Math.atan2(dy, dx));
+  const g = ctx.createLinearGradient(0, -radius, 0, radius);
+  g.addColorStop(0, shade(dark, 0.75));
+  g.addColorStop(0.3, light);
+  g.addColorStop(0.65, light);
+  g.addColorStop(1, shade(dark, 0.75));
+  ctx.fillStyle = g;
+  ctx.fillRect(0, -radius, len, radius * 2);
+  ctx.fillStyle = light;
+  ctx.beginPath(); ctx.ellipse(0, 0, radius * 0.4, radius, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = shade(dark, 0.65);
+  ctx.beginPath(); ctx.ellipse(len, 0, radius * 0.4, radius, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+// 立体圆锥（路障锥）：三角形侧面渐变 + 椭圆底面
+function cone3D(x, baseY, halfW, height, light, dark) {
+  const g = ctx.createLinearGradient(x - halfW, 0, x + halfW, 0);
+  g.addColorStop(0, shade(dark, 0.7));
+  g.addColorStop(0.38, light);
+  g.addColorStop(1, shade(dark, 0.7));
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(x, baseY - height);
+  ctx.lineTo(x + halfW, baseY);
+  ctx.lineTo(x - halfW, baseY);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = shade(dark, 0.8);
+  ctx.beginPath(); ctx.ellipse(x, baseY, halfW, halfW * 0.28, 0, 0, Math.PI * 2); ctx.fill();
+}
+
+// 地面投影阴影，让角色真正"站"在草地上
+function shadow3D(x, y, rx, ry) {
+  ctx.fillStyle = 'rgba(0,0,0,.22)';
+  ctx.beginPath();
+  ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawSunIcon(x, y, r) {
+  ctx.save();
+  ctx.translate(x, y);
+  // 光芒
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#ffc107';
+  for (let i = 0; i < 10; i++) {
+    const a = i * Math.PI / 5;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * (r + 1), Math.sin(a) * (r + 1));
+    ctx.lineTo(Math.cos(a) * (r + 7), Math.sin(a) * (r + 7));
+    ctx.stroke();
+  }
+  // 球体化的太阳本体
+  ball3D(0, 0, r, r, '#fff59d', '#f9a825', 0.42);
+  ctx.restore();
+}
+
+function drawSunflower(x, y, t, scale) {
+  const bob = Math.sin(t * 2 + x * 0.01) * 2;
+  ctx.save();
+  ctx.translate(x, y + bob);
+  ctx.scale(scale, scale);
+  shadow3D(0, 28, 20, 6);
+  // 立体茎
+  tube3D(-2, 26, 0, 3, 3.5, '#66bb6a', '#2e7d32');
+  // 两片有明暗层次的叶子
+  ctx.fillStyle = '#2e7d32';
+  ctx.beginPath(); ctx.ellipse(-11, 15, 12, 5.5, -0.45, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#4caf50';
+  ctx.beginPath(); ctx.ellipse(-12, 14, 10, 4, -0.45, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#1b5e20'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(-20, 18); ctx.lineTo(-3, 13); ctx.stroke();
+  // 12 片立体花瓣：沿半径方向摆放，每片自带高光
+  for (let i = 0; i < 12; i++) {
+    const a = i * Math.PI / 6;
+    ctx.save();
+    ctx.translate(Math.cos(a) * 16, Math.sin(a) * 16);
+    ctx.rotate(a);
+    ball3D(0, 0, 9, 6, i % 2 ? '#fff176' : '#ffe082', '#f9a825', 0.26);
+    ctx.restore();
+  }
+  // 立体花盘 + 种子纹理
+  ball3D(0, 0, 12.5, 12.5, '#b8793c', '#6d3f16', 0.22);
+  for (let ring = 0; ring < 3; ring++) {
+    const rr = 3 + ring * 3.4;
+    const count = 6 + ring * 4;
+    for (let i = 0; i < count; i++) {
+      const a = i * Math.PI * 2 / count + ring * 0.4;
+      ctx.fillStyle = ring % 2 ? 'rgba(60,32,10,.6)' : 'rgba(245,200,130,.4)';
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * rr, Math.sin(a) * rr, 1.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+// ice=true 时画成寒冰版本（蓝色 + 冰晶）
+function drawPeashooter(x, y, t, scale, ice) {
+  const bob = Math.sin(t * 2 + x * 0.01) * 1.5;
+  ctx.save();
+  ctx.translate(x, y + bob);
+  ctx.scale(scale, scale);
+  shadow3D(5, 27, 22, 6);
+  const stemL = ice ? '#7dd3fc' : '#81c784';
+  const stemD = ice ? '#0284c7' : '#2e7d32';
+  const headL = ice ? '#b3e5fc' : '#a5d6a7';
+  const headD = ice ? '#0288d1' : '#2e7d32';
+  // 茎与叶子
+  tube3D(-2, 26, -1, 3, 4, stemL, stemD);
+  ctx.fillStyle = stemD;
+  ctx.beginPath(); ctx.ellipse(-11, 16, 11, 5.5, -0.4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = stemL;
+  ctx.beginPath(); ctx.ellipse(-12, 15, 9, 4, -0.4, 0, Math.PI * 2); ctx.fill();
+  // 球形头部
+  ball3D(-4, -1, 18, 17, headL, headD, 0.34);
+  // 圆柱形炮管
+  tube3D(6, 0, 31, 0, 9, ice ? '#81d4fa' : '#81c784', ice ? '#01579b' : '#1b5e20');
+  // 炮口内壁
+  ctx.fillStyle = ice ? '#013a63' : '#123a12';
+  ctx.beginPath(); ctx.ellipse(31, 0, 4, 8, 0, 0, Math.PI * 2); ctx.fill();
+  // 立体眼睛
+  ball3D(-11, -8, 3.6, 4, '#ffffff', '#e0e0e0', 0.55);
+  ctx.fillStyle = '#151a12';
+  ctx.beginPath(); ctx.arc(-11, -8, 1.8, 0, Math.PI * 2); ctx.fill();
+  if (ice) {
+    // 头顶冰晶
+    ctx.fillStyle = 'rgba(225,245,254,.9)';
+    ctx.strokeStyle = '#81d4fa'; ctx.lineWidth = 1;
+    for (const dx of [-12, -2, 8]) {
+      ctx.beginPath();
+      ctx.moveTo(dx, -16);
+      ctx.lineTo(dx - 4, -25);
+      ctx.lineTo(dx + 3, -22);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawWallnut(x, y, t, ratio, scale) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  shadow3D(0, 28, 23, 6);
+  // 椭球形坚果壳：径向渐变做出受光面与背光面
+  ball3D(0, -2, 24, 29, '#e8b478', '#8d5524', 0.4);
+  // 壳上的天然纹路
+  ctx.strokeStyle = 'rgba(122,74,30,.4)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(-14, -14); ctx.quadraticCurveTo(-4, -4, -10, 8); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(13, -16); ctx.quadraticCurveTo(5, -4, 14, 7); ctx.stroke();
+  // 立体眼睛与嘴巴
+  ball3D(-8, -3, 3.4, 3.8, '#7d5a3c', '#3e2723', 0.3);
+  ball3D(8, -3, 3.4, 3.8, '#7d5a3c', '#3e2723', 0.3);
+  ctx.strokeStyle = '#4e342e'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(-6, 9); ctx.quadraticCurveTo(0, 14, 6, 9); ctx.stroke();
+
+  // 血量越低裂纹越多
+  const damage = 1 - ratio;
+  ctx.strokeStyle = '#5b3413';
+  ctx.lineWidth = 2;
+  if (damage > 0.3) {
+    ctx.beginPath(); ctx.moveTo(-20, -6); ctx.lineTo(-10, 0); ctx.lineTo(-15, 12); ctx.stroke();
+  }
+  if (damage > 0.6) {
+    ctx.beginPath(); ctx.moveTo(20, -10); ctx.lineTo(9, -2); ctx.lineTo(16, 10); ctx.stroke();
+  }
+  if (damage > 0.85) {
+    ctx.beginPath(); ctx.moveTo(-4, -28); ctx.lineTo(2, -16); ctx.lineTo(-3, -6); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// 土豆地雷：armed=false 时是土堆（带倒计时），true 时露出地雷本体
+function drawPotatoMine(x, y, t, armed, remain, scale) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+
+  if (!armed) {
+    // 未出土：一堆土 + 周围颗粒，中心透出一点红
+    shadow3D(0, 14, 20, 5);
+    ball3D(0, 6, 20, 11, '#b98852', '#6d4a24', 0.18);
+    ctx.fillStyle = 'rgba(90,60,30,.45)';
+    for (const [dx, dy] of [[-14, 8], [-6, 13], [8, 11], [15, 6]]) {
+      ctx.beginPath(); ctx.arc(dx, dy, 2, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = '#e05252';
+    ctx.beginPath(); ctx.ellipse(0, 5, 5, 3, 0, 0, Math.PI * 2); ctx.fill();
+    // 倒计时秒数
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 12px "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(Math.ceil(remain) + 's', 0, -14);
+    ctx.textAlign = 'left';
+  } else {
+    // 已出土：棕色球形土豆 + 引信 + 两只眼睛，轻微抖动
+    const shake = Math.sin(t * 12) * 1.2;
+    ctx.translate(shake, 0);
+    shadow3D(0, 24, 19, 6);
+    ball3D(0, 2, 18, 17, '#d9a566', '#7a4f22', 0.3);
+    ctx.strokeStyle = '#5d3a16'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-11, 12); ctx.quadraticCurveTo(-3, 16, 4, 11); ctx.stroke();
+    ball3D(-6, -1, 3, 3.5, '#fff', '#bbb', 0.5);
+    ball3D(7, -1, 3, 3.5, '#fff', '#bbb', 0.5);
+    ctx.fillStyle = '#20160c';
+    ctx.beginPath();
+    ctx.arc(-6, -1, 1.5, 0, Math.PI * 2);
+    ctx.arc(7, -1, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+    // 引信火花
+    ctx.fillStyle = '#ff7043';
+    ctx.beginPath(); ctx.arc(0, -17, 3 + Math.sin(t * 14) * 1, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// 爆炸特效：橙色冲击波
+function drawBoom(b) {
+  const k = 1 - b.life / 0.5;   // 0 -> 1
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, 1 - k);
+  ctx.fillStyle = '#ff9800';
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, (12 + 40 * k) * b.scale, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffe082';
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, (6 + 22 * k) * b.scale, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawZombie(z, t) {
+  const pos = worldToScreen(z.row, z.gx);
+  const bob = Math.sin(t * 7 + z.row) * 2;
+  const swing = Math.sin(t * 8 + z.row);
+  ctx.save();
+  ctx.translate(pos.x, pos.y + bob * pos.scale);
+  ctx.scale(pos.scale, pos.scale);
+
+  const skinL = '#bdd6a3', skinD = '#6b8f5e';   // 皮肤受光面 / 背光面
+  const clothL = '#8fa3aa', clothD = '#455a64'; // 衣服受光面 / 背光面
+
+  // 脚下的投影
+  shadow3D(0, 36, 20, 6);
+
+  // 两条立体腿，走路时前后摆动
+  tube3D(-4, 18, -9 + swing * 5, 36, 4.5, clothL, clothD);
+  tube3D(5, 18, 10 - swing * 5, 36, 4.5, clothL, clothD);
+
+  // 躯干：柱面渐变模拟破旧衣服的体积
+  const g = ctx.createLinearGradient(-14, 0, 14, 0);
+  g.addColorStop(0, clothD);
+  g.addColorStop(0.35, clothL);
+  g.addColorStop(1, clothD);
+  ctx.fillStyle = g;
+  roundRect(-14, -12, 28, 34, 7); ctx.fill();
+  ctx.strokeStyle = 'rgba(30,45,50,.45)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(-8, 4); ctx.lineTo(-3, 10); ctx.lineTo(-7, 16); ctx.stroke();
+
+  // 向前伸出的双臂和手掌
+  tube3D(-11, -6, -29 - swing * 2, -10, 4, skinL, skinD);
+  tube3D(11, -4, 28 - swing * 2, -8, 4, skinL, skinD);
+  ball3D(-30 - swing * 2, -10, 5, 4, skinL, skinD, 0.15);
+  ball3D(29 - swing * 2, -8, 5, 4, skinL, skinD, 0.15);
+
+  // 脖子与球形头部
+  tube3D(0, -11, 0, -19, 4, skinD, '#4e6b45');
+  ball3D(0, -27, 15.5, 15, skinL, skinD, 0.26);
+
+  // 立体眼睛与嘴巴
+  ball3D(-6, -28, 3.4, 3.6, '#ffffff', '#d7ccc8', 0.5);
+  ball3D(5, -28, 3.4, 3.6, '#ffffff', '#d7ccc8', 0.5);
+  ctx.fillStyle = '#1a1a1a';
+  ctx.beginPath();
+  ctx.arc(-6, -28, 1.7, 0, Math.PI * 2);
+  ctx.arc(5, -28, 1.7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#5d6b52'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(-5, -18); ctx.lineTo(5, -18); ctx.stroke();
+
+  // 路障僵尸：立体圆锥 + 白色反光带
+  if (z.type === 'cone') {
+    cone3D(0, -38, 13, 26, '#ffb74d', '#c96a00');
+    ctx.fillStyle = '#fff3e0';
+    ctx.beginPath();
+    ctx.moveTo(-8.3, -46); ctx.lineTo(8.3, -46);
+    ctx.lineTo(10.4, -42); ctx.lineTo(-10.4, -42);
+    ctx.closePath(); ctx.fill();
+  }
+
+  // 被寒冰减速时的蓝色光晕
+  if (z.slowTimer > 0) {
+    ctx.fillStyle = 'rgba(90,200,255,.3)';
+    ctx.beginPath(); ctx.ellipse(0, -27, 20, 20, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#b3e5fc'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-14, -44); ctx.lineTo(-18, -49);
+    ctx.moveTo(14, -44);  ctx.lineTo(18, -49);
+    ctx.stroke();
+  }
+
+  // 血条
+  if (z.hp < z.maxHp) {
+    ctx.fillStyle = 'rgba(0,0,0,.45)';
+    ctx.fillRect(-20, -74, 40, 5);
+    ctx.fillStyle = z.slowTimer > 0 ? '#7dd3fc' : '#7CFC00';
+    ctx.fillRect(-20, -74, 40 * Math.max(0, z.hp / z.maxHp), 5);
+  }
+  ctx.restore();
+}
+
+function draw(t) {
+  // 天空与地面底色
+  ctx.fillStyle = '#bfe8ff';
+  ctx.fillRect(0, TOP, W, FAR_Y - TOP);
+  ctx.fillStyle = '#4f9b3f';
+  ctx.fillRect(0, FAR_Y, W, H - FAR_Y);
+
+  // 右侧僵尸出场区（同样做成透视）
+  const rn = rowBounds(0), rf = rowBounds(1);
+  fillQuad({
+    nearLeft: { x: rn.right, y: rn.y }, nearRight: { x: W, y: rn.y },
+    farLeft: { x: rf.right, y: rf.y },  farRight: { x: W, y: rf.y }
+  }, '#4d8f3b');
+
+  // 左侧房子
+  fillQuad({
+    nearLeft: { x: HOUSE_NEAR_LEFT, y: rn.y }, nearRight: { x: rn.left, y: rn.y },
+    farLeft: { x: HOUSE_FAR_LEFT, y: rf.y },   farRight: { x: rf.left, y: rf.y }
+  }, '#c8a06a', '#8b5a2b');
+  // 门（简化成靠近玩家的一块梯形）
+  const doorT0 = 0.05, doorT1 = 0.45;
+  const d0 = rowBounds(doorT0), d1 = rowBounds(doorT1);
+  fillQuad({
+    nearLeft: { x: lerp(HOUSE_NEAR_LEFT, rn.left, 0.25), y: d0.y },
+    nearRight: { x: lerp(HOUSE_NEAR_LEFT, rn.left, 0.85), y: d0.y },
+    farLeft: { x: lerp(HOUSE_FAR_LEFT, rf.left, 0.25), y: d1.y },
+    farRight: { x: lerp(HOUSE_FAR_LEFT, rf.left, 0.85), y: d1.y }
+  }, '#6b4420', '#4a2d12');
+
+  // 草地格子：从远到近画，符合透视遮挡
+  for (let r = ROWS - 1; r >= 0; r--) {
+    for (let c = 0; c < COLS; c++) {
+      const shade = (r + c) % 2 ? '#7bcc5b' : '#6fbe50';
+      fillQuad(cellQuad(r, c), shade, 'rgba(35,90,30,.25)');
+    }
+  }
+
+  // 鼠标悬停高亮
+  if (state === 'playing') {
+    const cell = screenToCell(mouse.x, mouse.y);
+    if (cell) {
+      const fill = selected === 'sun' ? 'rgba(255,216,61,.32)' :
+                   selected === 'pea' ? 'rgba(102,187,106,.38)' :
+                   selected === 'ice' ? 'rgba(125,211,252,.42)' :
+                   selected === 'potato' ? 'rgba(217,165,102,.42)' : 'rgba(201,139,70,.38)';
+      const line = selected === 'sun' ? '#ffd83d' :
+                   selected === 'pea' ? '#a5d6a7' :
+                   selected === 'ice' ? '#7dd3fc' :
+                   selected === 'potato' ? '#d9a566' : '#e0a45c';
+      fillQuad(cellQuad(cell.row, cell.col), fill, line);
+    }
+  }
+
+  // 实体：同样从远到近绘制
+  for (let r = ROWS - 1; r >= 0; r--) {
+    for (let c = 0; c < COLS; c++) {
+      const p = plants[r][c];
+      if (!p) continue;
+      const pos = worldToScreen(r, c + 0.5);
+      if (p.type === 'sun') drawSunflower(pos.x, pos.y, t, pos.scale);
+      else if (p.type === 'pea') drawPeashooter(pos.x, pos.y, t, pos.scale, false);
+      else if (p.type === 'ice') drawPeashooter(pos.x, pos.y, t, pos.scale, true);
+      else if (p.type === 'potato') drawPotatoMine(pos.x, pos.y, t, p.armed, POTATO_ARM_TIME - p.armTimer, pos.scale);
+      else drawWallnut(pos.x, pos.y, t, p.hp / p.maxHp, pos.scale);
+
+      if (p.hp < p.maxHp) {
+        const bw = 44 * pos.scale, bh = 5 * pos.scale;
+        const bx = pos.x - bw / 2, by = pos.y - 36 * pos.scale;
+        ctx.fillStyle = 'rgba(0,0,0,.45)';
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.fillStyle = '#8bc34a';
+        ctx.fillRect(bx, by, bw * Math.max(0, p.hp / p.maxHp), bh);
+      }
+    }
+
+    for (const b of bullets) {
+      if (b.row !== r) continue;
+      const pos = worldToScreen(r, b.gx);
+      const rr = 7 * pos.scale;
+      // 球形子弹：寒冰弹偏蓝，普通豌豆偏绿
+      ball3D(pos.x, pos.y - 10 * pos.scale, rr, rr,
+             b.type === 'ice' ? '#e1f5fe' : '#d4ff8a',
+             b.type === 'ice' ? '#0288d1' : '#558b2f', 0.55);
+    }
+
+    for (const z of zombies) if (z.row === r) drawZombie(z, t);
+  }
+
+  // 爆炸特效画在角色上方
+  for (const b of booms) drawBoom(b);
+
+  // 阳光与提示文字（屏幕空间）
+  for (const s of suns) {
+    ctx.globalAlpha = s.alpha;
+    drawSunIcon(s.x, s.y, 14);
+    ctx.globalAlpha = 1;
+  }
+  ctx.font = 'bold 16px "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'center';
+  for (const f of floaters) {
+    ctx.globalAlpha = Math.min(1, f.life * 1.5);
+    ctx.fillStyle = f.color;
+    ctx.fillText(f.text, f.x, f.y);
+  }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'left';
+
+  // 顶部信息栏
+  ctx.fillStyle = 'rgba(20, 60, 20, .9)';
+  ctx.fillRect(0, 0, W, TOP);
+  drawSunIcon(30, 30, 12);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 21px "Microsoft YaHei", sans-serif';
+  ctx.fillText(String(sun), 50, 37);
+
+  for (const key of ['sun', 'pea', 'nut', 'ice', 'potato']) {
+    const card = cards[key];
+    const affordable = sun >= card.cost;
+    ctx.fillStyle = selected === key ? '#8be05a' : '#3f7a34';
+    roundRect(card.x, card.y, card.w, card.h, 10); ctx.fill();
+    ctx.strokeStyle = selected === key ? '#fff27a' : '#2c5a26';
+    ctx.lineWidth = selected === key ? 3 : 2;
+    ctx.stroke();
+    ctx.fillStyle = affordable ? '#fff' : 'rgba(255,255,255,.5)';
+    ctx.font = 'bold 14px "Microsoft YaHei", sans-serif';
+    ctx.fillText(card.label, card.x + 10, card.y + 19);
+    ctx.fillStyle = affordable ? '#ffe36e' : 'rgba(255,227,110,.5)';
+    ctx.font = '12px "Microsoft YaHei", sans-serif';
+    ctx.fillText('阳光 ' + card.cost + '  ' + card.desc, card.x + 10, card.y + 37);
+  }
+
+  // 状态文字放在天空区域（顶栏被卡片占满）
+  ctx.font = 'bold 15px "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = '#1b5e20';
+  ctx.fillText('击退 ' + kills + ' / ' + WIN_KILLS, 30, 86);
+  ctx.fillText('时间 ' + Math.floor(elapsed) + ' 秒', 30, 108);
+
+  ctx.font = '13px "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = normalKills >= CONE_TRIGGER ? '#e65100' : 'rgba(27,94,32,.7)';
+  ctx.fillText(normalKills >= CONE_TRIGGER ? '路障已出现' : '路障 ' + normalKills + '/' + CONE_TRIGGER, 200, 86);
+  ctx.fillStyle = kills >= MULTI_ZOMBIE_UNLOCK ? '#e65100' : 'rgba(27,94,32,.7)';
+  ctx.fillText(kills >= MULTI_ZOMBIE_UNLOCK ? '每路 不限' : '每路 1只', 200, 108);
+
+  // 僵尸解锁进度：种 3 株向日葵 + 拥有 25 阳光
+  ctx.font = '13px "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = zombieStarted ? '#e65100' : 'rgba(27,94,32,.75)';
+  const unlockText = zombieStarted
+    ? '僵尸已出现'
+    : '僵尸解锁：向日葵 ' + Math.min(sunflowerPlanted, SUNFLOWERS_TO_START) + '/' + SUNFLOWERS_TO_START +
+      (sun >= 25 ? ' · 阳光达标' : ' · 需25阳光');
+  ctx.fillText(unlockText, 370, 86);
+
+  ctx.fillStyle = '#ffd447';
+  roundRect(pauseBtn.x, pauseBtn.y, pauseBtn.w, pauseBtn.h, 10); ctx.fill();
+  ctx.fillStyle = '#5a3a00';
+  ctx.font = 'bold 15px "Microsoft YaHei", sans-serif';
+  ctx.fillText('暂停', pauseBtn.x + 26, pauseBtn.y + 28);
+
+  if (state === 'paused') {
+    ctx.fillStyle = 'rgba(0,0,0,.48)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 34px "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('已暂停 · 点击画面或按 P 继续', W / 2, H / 2);
+    ctx.textAlign = 'left';
+  }
+}
+
+// ====================== 主循环 ======================
+function loop(now) {
+  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
+  if (state === 'playing') update(dt);
+  draw(now / 1000);
+  requestAnimationFrame(loop);
+}
+
+document.getElementById('btnStart').addEventListener('click', () => {
+  reset();
+  document.getElementById('start').classList.add('hidden');
+  state = 'playing';
+  lastTime = performance.now();
+});
+
+document.getElementById('btnRestart').addEventListener('click', () => {
+  document.getElementById('end').classList.add('hidden');
+  reset();
+  state = 'playing';
+  lastTime = performance.now();
+});
+
+reset();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
